@@ -18,8 +18,6 @@ from analysis.fundamentals import fetch_fundamentals
 from analysis.timeframe import (
     short_term_prediction,
     long_term_prediction,
-    action_label,
-    options_for_signal,
 )
 
 logger = logging.getLogger("recommender")
@@ -156,15 +154,15 @@ def apply_ranked_signals(
             else:
                 new_signal = "STRONG SELL"
 
-            r[tf]["signal"] = new_signal
-            tf_short = tf.split("_")[0]
-            tech = r.get("technicals")
-            squeeze = (tech or {}).get("squeeze", False) if tech else False
+            # Rebuild, not just relabel: stop-loss, targets, size and wording all depend on the
+            # signal, and a relabelled HOLD kept a target closer than its stop.
+            sent, tech = r.get("composite_score") or 0.0, r.get("technicals")
             try:
-                r[tf]["action"] = action_label(new_signal, tf_short, tech)
-                r[tf]["options_plays"] = options_for_signal(new_signal, tf_short, squeeze)
+                r[tf] = (short_term_prediction(sent, tech, r["ticker"], signal=new_signal) if tf == "short_term"
+                         else long_term_prediction(sent, tech, r.get("fundamentals"), r["ticker"], signal=new_signal))
             except Exception as e:
-                logger.warning(f"could not refresh action/options after rerank: {e}")
+                logger.warning(f"could not rebuild {tf} for {r.get('ticker')} after rerank: {e}")
+                r[tf]["signal"] = new_signal
 
     # Also refresh top-level legacy signal based on short_term ranking
     sig_map = {

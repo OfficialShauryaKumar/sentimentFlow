@@ -3,25 +3,43 @@ paper_trading/engine.py — Automatic paper-trading agent driven by SentimentFlo
 
 A simulated $10,000 account, compared against simply holding the S&P 500 (SPY).
 Once per trading day (after the close) run_cycle():
-  1. sells any position whose short-term signal turned SELL / STRONG SELL, or whose
-     price reached the stop-loss or take-profit SentimentFlow set when it was bought;
-  2. buys tickers with a short-term BUY / STRONG BUY signal it doesn't already hold,
-     sized like the recommender's own position sizing, scaled to the account's value;
+  1. sells a position at its stop-loss (1 ATR below the buy price), its take-profit
+     (1 ATR above), or once it has been held 5 trading days;
+  2. buys the top 30% of the watchlist by news sentiment that it doesn't already hold,
+     sized by the recommender's risk-based sizing, scaled to the account's value;
   3. records the account's value and the S&P 500 benchmark for the day.
+Why these rules: replaying the stored sentiment history (Oct 27 – Dec 3 2026) showed the
+technical score pointing the wrong way over 5 days while news sentiment pointed the right
+way, and ranking-driven sells only churned. Sentiment-only with these exits was the one
+setup that made money there (+3.1% vs the S&P 500's -4.0%).
+shortcut: tuned on ~25 sessions of one falling market; re-check once there's a few months more.
 Long only, whole shares, no leverage. Everything is stored via database._durable(),
 so it lives in Postgres on Render and in local SQLite otherwise.
 """
 
 import math
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 import config
+from analysis.market_hours import is_trading_day
+from analysis.timeframe import _position_size
 from database.db import _durable
 
 START_VALUE = 10_000.0
 MAX_POSITION_PCT = config.MAX_POSITION_PCT / 100
-BUYS = {"BUY", "STRONG BUY"}
-SELLS = {"SELL", "STRONG SELL"}
+TOP_PCT = 0.30          # buy the top 30% of the watchlist by news sentiment
+STOP_ATR = 1.0          # stop-loss this many ATRs below the buy price
+TARGET_ATR = 1.0        # take-profit this many ATRs above
+MAX_HOLD_SESSIONS = 5   # sell anything still held after this many trading days
+
+
+def _sessions_held(opened_at: str, today: str) -> int:
+    """Trading days after the day a position was opened, up to and including `today`."""
+    d, end, n = date.fromisoformat(opened_at[:10]), date.fromisoformat(today), 0
+    while d < end:
+        d += timedelta(days=1)
+        n += is_trading_day(datetime.combine(d, time(12)))
+    return n
 
 
 def _value(cash: float, positions: dict, prices: dict) -> float:
@@ -35,7 +53,6 @@ def run_cycle(recs: list[dict], spy_price: float, today: str, reporting_soon=fro
     No new position is opened in a ticker in `reporting_soon` (earnings due in the next
     few days), since prices jump unpredictably on the report."""
     prices = {r["ticker"]: float(r["price"]) for r in recs if r.get("price")}
-    signal = {r["ticker"]: r.get("short_term") or {} for r in recs}
     now = f"{today}T{datetime.now(timezone.utc):%H:%M:%S}Z"  # trading day first, so the log reads by market day
     trades = []
     skipped_for_earnings = []
@@ -64,10 +81,9 @@ def run_cycle(recs: list[dict], spy_price: float, today: str, reporting_soon=fro
                 price = prices.get(t)
                 if not price:
                     continue  # no price today: keep holding rather than sell blind
-                sig = signal.get(t, {}).get("signal", "HOLD")
-                reason = (f"Signal turned {sig.lower()}" if sig in SELLS
-                          else "Stop-loss reached" if p["stop_loss"] and price <= p["stop_loss"]
+                reason = ("Stop-loss reached" if p["stop_loss"] and price <= p["stop_loss"]
                           else "Take-profit reached" if p["take_profit"] and price >= p["take_profit"]
+                          else f"Held {MAX_HOLD_SESSIONS} trading days" if _sessions_held(p["opened_at"], today) >= MAX_HOLD_SESSIONS
                           else None)
                 if reason:
                     cash += p["shares"] * price
@@ -76,29 +92,29 @@ def run_cycle(recs: list[dict], spy_price: float, today: str, reporting_soon=fro
                     sold.add(t)
                     trade(t, "SELL", p["shares"], price, reason, pnl=round((price - p["avg_cost"]) * p["shares"], 2))
 
-            # 2. Buys, most confident first, while cash lasts
+            # 2. Buys: the top of the watchlist by news sentiment, best first, while cash lasts
             account_value = _value(cash, positions, prices)
-            candidates = sorted((r for r in recs if signal[r["ticker"]].get("signal") in BUYS
-                                 and r["ticker"] not in positions and r["ticker"] not in sold
-                                 and r["ticker"] in prices),
-                                key=lambda r: signal[r["ticker"]].get("confidence") or 0, reverse=True)
-            for r in candidates:
-                t, st, price = r["ticker"], signal[r["ticker"]], prices[r["ticker"]]
+            ranked = sorted((r for r in recs if r["ticker"] in prices and r.get("atr") and r.get("composite_score") is not None),
+                            key=lambda r: r["composite_score"], reverse=True)
+            for rank, r in enumerate(ranked[:math.ceil(len(ranked) * TOP_PCT)], 1):
+                t, score, price, atr = r["ticker"], r["composite_score"], prices[r["ticker"]], r["atr"]
+                if t in positions or t in sold:
+                    continue
                 if t in reporting_soon:
                     skipped_for_earnings.append(t)
                     continue
-                sized = (st.get("position") or {}).get("dollar_amount") or 0
+                stop, target = round(price - STOP_ATR * atr, 2), round(price + TARGET_ATR * atr, 2)
+                sized = _position_size(price, stop, max(abs(score), 0.2)).get("dollar_amount") or 0
                 budget = min(sized * account_value / config.PORTFOLIO_SIZE, account_value * MAX_POSITION_PCT, cash)
                 shares = math.floor(budget / price)
                 if shares < 1:
                     continue
                 cash -= shares * price
-                positions[t] = {"ticker": t, "shares": shares, "avg_cost": price,
-                                "stop_loss": st.get("stop_loss"), "take_profit": st.get("take_profit_1")}
+                positions[t] = {"ticker": t, "shares": shares, "avg_cost": price, "stop_loss": stop,
+                                "take_profit": target, "opened_at": now}
                 conn.execute(sql("INSERT INTO paper_positions (ticker, shares, avg_cost, stop_loss, take_profit, opened_at) "
-                                 "VALUES (?, ?, ?, ?, ?, ?)"),
-                             (t, shares, price, st.get("stop_loss"), st.get("take_profit_1"), now))
-                trade(t, "BUY", shares, price, f"{st.get('signal', 'BUY').capitalize()} signal, {st.get('confidence') or 0}% confidence")
+                                 "VALUES (?, ?, ?, ?, ?, ?)"), (t, shares, price, stop, target, now))
+                trade(t, "BUY", shares, price, f"News sentiment {score:+.2f}, #{rank} of {len(ranked)}")
 
             conn.execute(sql("UPDATE paper_account SET cash=?, last_run=? WHERE id=1"), (cash, today))
 

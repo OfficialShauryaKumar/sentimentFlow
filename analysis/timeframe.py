@@ -178,6 +178,7 @@ def short_term_prediction(
     sentiment_score: float,
     technicals: Optional[dict],
     ticker: str,
+    signal: Optional[str] = None,
 ) -> dict:
     """
     Build 1–10 day trading prediction.
@@ -195,7 +196,7 @@ def short_term_prediction(
         config.SHORT_WEIGHT_FUNDAMENTAL * tech_score
     )
 
-    signal     = _score_to_signal(composite)
+    signal     = signal or _score_to_signal(composite)  # `signal` set when reranked across the watchlist
     confidence = _score_to_confidence(composite)
 
     # ── Price data ────────────────────────────────────────────────────────
@@ -281,6 +282,7 @@ def long_term_prediction(
     technicals: Optional[dict],
     fundamentals: Optional[dict],
     ticker: str,
+    signal: Optional[str] = None,
 ) -> dict:
     """
     Build 1–6 month position trade prediction.
@@ -303,7 +305,7 @@ def long_term_prediction(
         config.LONG_WEIGHT_SENTIMENT   * sentiment_score
     )
 
-    signal     = _score_to_signal(composite)
+    signal     = signal or _score_to_signal(composite)  # `signal` set when reranked across the watchlist
     confidence = _score_to_confidence(composite)
 
     # ── Price data ────────────────────────────────────────────────────────

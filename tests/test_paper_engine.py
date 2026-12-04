@@ -6,6 +6,8 @@ import sys
 import tempfile
 
 os.environ["DATABASE_URL"] = ""   # before config loads, so .env can't point this at Neon
+# Pin the sizing settings (load_dotenv never overrides these), so .env can't change the expected numbers.
+os.environ.update(PORTFOLIO_SIZE="10000", RISK_PER_TRADE_PCT="2", MAX_POSITION_PCT="10", PAPER_TAX_RATE="25")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database.db as db  # noqa: E402
@@ -13,50 +15,57 @@ db.DB_PATH = os.path.join(tempfile.mkdtemp(), "paper_test.db")
 db.init_db()
 
 from paper_trading import get_results, run_cycle  # noqa: E402
+from paper_trading.engine import _sessions_held  # noqa: E402
 
 
-def rec(ticker, signal, price, dollars=0, stop=None, target=None, confidence=50):
-    return {"ticker": ticker, "price": price, "short_term": {
-        "signal": signal, "confidence": confidence, "stop_loss": stop, "take_profit_1": target,
-        "position": {"dollar_amount": dollars}}}
+def rec(ticker, score, price, atr=1.0):
+    """A recommendation as the app builds it: news-sentiment score, price and ATR."""
+    return {"ticker": ticker, "composite_score": score, "price": price, "atr": atr}
 
 
-# Day 1: buys on BUY / STRONG BUY, each capped at 10% of the $10,000 account; HOLD ignored.
-day1 = [rec("AAA", "BUY", 100, 1000, stop=90, target=120),
-        rec("BBB", "HOLD", 40, 1000),
-        rec("CCC", "STRONG BUY", 50, 2000, stop=45, target=70, confidence=80)]
+# Day 1: buys the top 30% by sentiment (2 of 4), each sized to at most 10% of the account.
+day1 = [rec("AAA", 0.5, 100, atr=5), rec("BBB", 0.4, 50, atr=2), rec("CCC", 0.1, 40, atr=2), rec("DDD", -0.2, 20)]
 r = run_cycle(day1, spy_price=500, today="2026-11-02")
-assert r["traded"] and {(t["ticker"], t["shares"]) for t in r["trades"]} == {("AAA", 10), ("CCC", 20)}, r
+assert {(t["ticker"], t["shares"]) for t in r["trades"]} == {("AAA", 10), ("BBB", 20)}, r
 assert r["cash"] == 8000 and r["equity"] == 10000 and r["benchmark"] == 10000, r
+assert r["trades"][0]["reason"] == "News sentiment +0.50, #1 of 4", r
 
 # Same day again: refreshes the snapshot, never trades twice.
 again = run_cycle(day1, spy_price=500, today="2026-11-02")
 assert not again["traded"] and again["trades"] == [] and again["cash"] == 8000, again
 
-# Day 2: AAA hits its stop-loss, CCC's signal turns SELL; SPY up 2%.
-day2 = [rec("AAA", "HOLD", 89), rec("BBB", "HOLD", 41), rec("CCC", "SELL", 55)]
-r = run_cycle(day2, spy_price=510, today="2026-11-03")
-reasons = {t["ticker"]: (t["reason"], t["pnl"]) for t in r["trades"]}
-assert reasons == {"AAA": ("Stop-loss reached", -110), "CCC": ("Signal turned sell", 100)}, reasons
+# Day 2: AAA hits its stop (1 ATR below, 95), BBB its target (1 ATR above, 52); SPY up 2%.
+# Both are still top-ranked but are not bought back in the same run.
+r = run_cycle([rec("AAA", 0.5, 94, atr=5), rec("BBB", 0.4, 52.5, atr=2), rec("CCC", 0.1, 40), rec("DDD", -0.2, 20)],
+              spy_price=510, today="2026-11-03")
+reasons = {t["ticker"]: (t["action"], t["reason"], t["pnl"]) for t in r["trades"]}
+assert reasons == {"AAA": ("SELL", "Stop-loss reached", -60), "BBB": ("SELL", "Take-profit reached", 50)}, reasons
 assert r["equity"] == 9990 and r["benchmark"] == 10200 and r["positions"] == 0, r
 
-# Day 3: buy DDD; day 4 it hits take-profit while still a BUY: sold, not bought back the same run.
-run_cycle([rec("DDD", "BUY", 10, 500, stop=9, target=12)], spy_price=510, today="2026-11-04")
-r = run_cycle([rec("DDD", "BUY", 12.5, 500, stop=11, target=14)], spy_price=510, today="2026-11-05")
-assert [(t["action"], t["ticker"]) for t in r["trades"]] == [("SELL", "DDD")] and r["positions"] == 0, r
-r = run_cycle([rec("DDD", "BUY", 12.5, 500, stop=11, target=14)], spy_price=510, today="2026-11-06")
-assert [(t["action"], t["ticker"]) for t in r["trades"]] == [("BUY", "DDD")], r  # next day it may buy again
+# Day 3: buy CCC; it drifts without hitting stop (38) or target (42), so it's sold after 5 trading days.
+r = run_cycle([rec("CCC", 0.9, 40, atr=2)], spy_price=510, today="2026-11-04")
+assert [(t["action"], t["ticker"], t["shares"]) for t in r["trades"]] == [("BUY", "CCC", 24)], r
+for day in ("2026-11-05", "2026-11-06", "2026-11-09", "2026-11-10"):
+    r = run_cycle([rec("CCC", 0.9, 40.5, atr=2)], spy_price=510, today=day)
+    assert r["trades"] == [] and r["positions"] == 1, (day, r)
+r = run_cycle([rec("CCC", 0.9, 40.5, atr=2)], spy_price=510, today="2026-11-11")
+assert [(t["action"], t["ticker"], t["reason"], t["pnl"]) for t in r["trades"]] == [
+    ("SELL", "CCC", "Held 5 trading days", 12)], r
 
-# Earnings rule: no new position in a ticker reporting soon; others still bought.
-r = run_cycle([rec("EEE", "STRONG BUY", 20, 500, confidence=90), rec("FFF", "BUY", 10, 500)],
-              spy_price=510, today="2026-11-09", reporting_soon={"EEE"})
-assert [t["ticker"] for t in r["trades"]] == ["FFF"] and r["skipped_for_earnings"] == ["EEE"], r
+# Earnings rule: no new position in a ticker reporting soon; the next one is still bought.
+r = run_cycle([rec("EEE", 0.8, 20), rec("FFF", 0.7, 10, atr=0.5), rec("GGG", -0.1, 30), rec("HHH", -0.2, 30)],
+              spy_price=510, today="2026-11-12", reporting_soon={"EEE"})
+assert [(t["ticker"], t["shares"]) for t in r["trades"]] == [("FFF", 100)] and r["skipped_for_earnings"] == ["EEE"], r
 
 res = get_results()
-assert res["benchmark_pct"] == 2.0 and len(res["daily"]) == 6, res
-assert res["realized_pnl"] == 112.5 and res["win_rate"] == 67, res  # AAA -110, CCC +100, DDD 49 sh x +2.50
-# Tax: all 2026 trades net +112.50, at the default 25% => 28.125 (rounds to 28.12), off the account value.
-assert res["est_tax"] == 28.12 and res["after_tax_equity"] == 10084.38, res
+assert res["benchmark_pct"] == 2.0 and len(res["daily"]) == 9, res
+assert res["realized_pnl"] == 2 and res["win_rate"] == 67, res  # AAA -60, BBB +50, CCC 24 sh x +0.50
+# Tax: all 2026 trades net +$2.00, at 25% => $0.50, taken off the account value.
+assert res["est_tax"] == 0.5 and res["after_tax_equity"] == round(res["equity"] - 0.5, 2), res
+
+# Trading days held: Thanksgiving (Nov 26) doesn't count; the half day after it does.
+assert _sessions_held("2026-11-25T21:30:00Z", "2026-12-02") == 4
+
 # Which session a run belongs to (GitHub's scheduler often starts hours late).
 from datetime import datetime  # noqa: E402
 from analysis.market_hours import ET, last_closed_session  # noqa: E402

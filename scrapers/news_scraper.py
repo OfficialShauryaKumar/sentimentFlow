@@ -24,8 +24,9 @@ _UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
 
 def _google_news_for(ticker: str) -> list[dict]:
     """Recent Google News headlines for one ticker (tagged to that ticker)."""
+    query = f'"{config.COMPANIES.get(ticker, ticker)}" stock'
     url = ("https://news.google.com/rss/search?q="
-           f"{quote_plus(ticker + ' stock')}+when:2d&hl=en-US&gl=US&ceid=US:en")
+           f"{quote_plus(query)}+when:2d&hl=en-US&gl=US&ceid=US:en")
     out = []
     try:
         r = requests.get(url, timeout=8, headers=_UA)
@@ -81,14 +82,25 @@ def scrape_newsapi(watchlist: list[str] = None) -> list[dict]:
 
     results = []
 
-    # Search each ticker individually for targeted results
-    for ticker in watchlist:
+    # Company names OR-ed into a few queries (NewsAPI allows 500 characters each),
+    # so the whole watchlist costs ~6 of the free plan's 100 requests a day.
+    batches, cur = [], []
+    for t in watchlist:
+        term = f'"{config.COMPANIES.get(t, t)}"'
+        if cur and len(" OR ".join(cur + [term])) > 480:
+            batches.append(cur)
+            cur = []
+        cur.append(term)
+    if cur:
+        batches.append(cur)
+
+    for batch in batches:
         try:
             response = client.get_everything(
-                q=ticker,
+                q=" OR ".join(batch),
                 language="en",
                 sort_by="publishedAt",
-                page_size=min(config.MAX_POSTS, 20),
+                page_size=100,
             )
 
             for article in response.get("articles", []):
@@ -98,8 +110,8 @@ def scrape_newsapi(watchlist: list[str] = None) -> list[dict]:
                 full_text = f"{title} {desc} {content}"
 
                 tickers = extract_tickers(full_text, watchlist)
-                if ticker not in tickers:
-                    tickers.insert(0, ticker)
+                if not tickers:
+                    continue
 
                 # Parse publish date
                 pub_str = article.get("publishedAt", "")
@@ -126,11 +138,11 @@ def scrape_newsapi(watchlist: list[str] = None) -> list[dict]:
                         "raw_text":    clean_text(full_text[:1000]),
                     })
 
-            logger.info(f"NewsAPI: {ticker} → {len(response.get('articles', []))} articles")
+            logger.info(f"NewsAPI: {len(batch)} companies → {len(response.get('articles', []))} articles")
 
         except Exception as e:
-            logger.error(f"NewsAPI error for {ticker}: {e}")
-            continue
+            logger.error(f"NewsAPI error: {e}")
+            break  # quota or key problem: the other batches would fail the same way
 
     return results
 

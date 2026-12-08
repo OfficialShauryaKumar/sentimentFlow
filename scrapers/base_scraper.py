@@ -6,6 +6,8 @@ import re
 import logging
 from datetime import datetime, timezone
 
+import config
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -18,16 +20,23 @@ def get_logger(name: str) -> logging.Logger:
 
 def extract_tickers(text: str, watchlist: list[str]) -> list[str]:
     """
-    Find ticker mentions in a block of text.
-    Matches $AAPL, AAPL, or (AAPL) style references.
+    Find ticker mentions in a block of text: the company name ("Costco"), or the
+    symbol as $AAPL, AAPL or (AAPL). Word-like symbols (config.WORD_TICKERS) only
+    count in the $COST / (COST) / NASDAQ: COST forms.
     """
     found = []
     text_upper = text.upper()
     for ticker in watchlist:
-        pattern = rf"(?<![A-Z])\$?{re.escape(ticker)}(?![A-Z])"
-        if re.search(pattern, text_upper):
+        t = re.escape(ticker)
+        if ticker in config.WORD_TICKERS:
+            pattern = rf"(?<![A-Z])(?:\${t}|\({t}\)|(?:NYSE|NASDAQ):\s*{t})(?![A-Z])"
+        else:
+            pattern = rf"(?<![A-Z])\$?{t}(?![A-Z])"
+        name = config.COMPANIES.get(ticker)
+        if re.search(pattern, text_upper) or (
+                name and re.search(rf"(?<![A-Za-z]){re.escape(name)}(?![A-Za-z])", text)):
             found.append(ticker)
-    return list(set(found))
+    return found
 
 
 def clean_text(text: str) -> str:

@@ -36,7 +36,8 @@ function showPane(id) {
     st: () => predictionPane(r.short_term, 'short'),
     lt: () => predictionPane(r.long_term, 'long'),
     tech: () => technicalsPane(r.technicals, r),
-    fund: () => fundamentalsPane(r.fundamentals, r.long_term || {}),
+    fund: () => streetPane(r.street, r.price) + fundamentalsPane(r.fundamentals, r.long_term || {})
+      || empty('Fundamental data is unavailable for this ticker.'),
     src: () => sourcesPane(r),
   }[id]();
   el('detailBody').innerHTML = body;
@@ -168,8 +169,33 @@ function technicalsPane(tech, r) {
   return h;
 }
 
+// Analysts, earnings and insiders from Nasdaq, short interest from FINRA (analysis/street_data.py).
+function streetPane(s, price) {
+  if (!s) return '';
+  const items = [];
+  if (s.analyst_buy != null)
+    items.push(metric('Analysts', `${s.analyst_buy} buy, ${s.analyst_hold ?? 0} hold, ${s.analyst_sell ?? 0} sell`));
+  if (s.price_target) {
+    const up = price ? (s.price_target / price - 1) * 100 : null;
+    items.push(metric('Price target', `$${s.price_target}`,
+      up == null ? {} : { tone: up >= 0 ? 'buy' : 'sell', note: `${signed(up, 1)}% from today` }));
+  }
+  if (s.earnings_surprise_pct != null)
+    items.push(metric('Last earnings', `${signed(s.earnings_surprise_pct, 1)}% vs estimate`,
+      { tone: s.earnings_surprise_pct >= 0 ? 'buy' : 'sell', note: `Reported ${esc(s.earnings_reported || '')}` }));
+  if (s.insider_sells_3m != null)
+    items.push(metric('Insiders, last 3 months', `${s.insider_buys_3m ?? 0} buys, ${s.insider_sells_3m} sells`));
+  if (s.days_to_cover != null)
+    items.push(metric('Short interest', `${s.days_to_cover.toFixed(1)} days to cover`, s.most_shorted
+      ? { tone: 'sell', note: 'Among the most shorted 30%, so the paper bot won’t buy it' }
+      : { note: `As of ${esc(s.short_as_of || '')}` }));
+  if (!items.length) return '';
+  return section('Analysts, earnings and short interest', metrics(items, 'cols-3') +
+    note('Tested on a year of prices, only short interest helped predict the next week, so it’s the only one the paper bot uses.'));
+}
+
 function fundamentalsPane(f, lt) {
-  if (!f?.pe_ttm && !f?.rev_growth && !f?.recommendation) return empty('Fundamental data is unavailable for this ticker.');
+  if (!f?.pe_ttm && !f?.rev_growth && !f?.recommendation) return '';
   const fs = f.fundamental_score || 0;
   const fsTone = fs >= 0.3 ? 'buy' : fs <= -0.3 ? 'sell' : 'hold';
   const pct = (v) => (v != null ? `${v}%` : '—');

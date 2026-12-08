@@ -39,6 +39,7 @@ _NASDAQ_HEADERS = {"User-Agent": _UA, "Accept": "application/json, text/plain, *
 
 # Symbols served from FRED when Yahoo is unavailable
 _FRED = {"^VIX": "VIXCLS", "^TNX": "DGS10", "DX-Y.NYB": "DTWEXBGS"}
+_ETFS = {"SPY", "QQQ", "DIA", "IWM", "GLD", "USO"}  # plus the XL* sector funds
 
 
 def _finish(df: pd.DataFrame) -> Optional[pd.DataFrame]:
@@ -91,7 +92,9 @@ def _nasdaq(symbol: str) -> Optional[pd.DataFrame]:
     if symbol.startswith("^") or "." in symbol:
         return None
     start = (pd.Timestamp.now() - pd.Timedelta(days=380)).strftime("%Y-%m-%d")
-    for ac in ("etf", "stocks"):
+    # Asking for the wrong asset class costs a wasted ~1s request, so guess first.
+    order = ("etf", "stocks") if symbol in _ETFS or symbol.startswith("XL") else ("stocks", "etf")
+    for ac in order:
         try:
             r = requests.get(f"https://api.nasdaq.com/api/quote/{symbol}/historical",
                              params={"assetclass": ac, "fromdate": start, "limit": 400},

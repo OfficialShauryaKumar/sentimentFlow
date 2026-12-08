@@ -15,6 +15,7 @@ import config
 from analysis.sentiment import score_sentiment, classify_sentiment
 from analysis.indicators import compute_all as compute_technicals
 from analysis.fundamentals import fetch_fundamentals
+from analysis.street_data import fetch_street_data, flag_most_shorted
 from analysis.timeframe import (
     short_term_prediction,
     long_term_prediction,
@@ -212,8 +213,15 @@ def build_recommendations(mentions: list[dict]) -> list[dict]:
         except Exception as e:
             logger.warning(f"Technical error for {tk}: {e}")
             return None
-    with ThreadPoolExecutor(max_workers=6) as _ex:
+    # Analyst / earnings / short-interest data downloads at the same time.
+    with ThreadPoolExecutor(max_workers=1) as _bg, ThreadPoolExecutor(max_workers=12) as _ex:
+        _street = _bg.submit(fetch_street_data, list(filtered))
         _tech_map = dict(zip(filtered.keys(), _ex.map(_tech, list(filtered.keys()))))
+    try:
+        street = _street.result()
+    except Exception as e:
+        logger.warning(f"Street data unavailable: {e}")
+        street = {}
 
     for ticker, data in filtered.items():
         sent_score = data["composite_score"]
@@ -248,6 +256,7 @@ def build_recommendations(mentions: list[dict]) -> list[dict]:
                 data["fundamentals"] = fund
         except Exception as e:
             logger.warning(f"Fundamental error for {ticker}: {e}")
+        data["street"] = street.get(ticker)
 
         # ── Short-term prediction ────────────────────────────────────────────
         try:
@@ -267,6 +276,7 @@ def build_recommendations(mentions: list[dict]) -> list[dict]:
 
     # ── NEW: rerank signals by percentile across the watchlist ──────────────
     apply_ranked_signals(results)
+    flag_most_shorted(results)
 
     # Sort: strong buy first, then buy, neutral, sell, strong sell
     def sort_key(r):

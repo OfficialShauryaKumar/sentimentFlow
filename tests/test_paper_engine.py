@@ -18,9 +18,10 @@ from paper_trading import get_results, run_cycle  # noqa: E402
 from paper_trading.engine import _sessions_held  # noqa: E402
 
 
-def rec(ticker, score, price, atr=1.0):
-    """A recommendation as the app builds it: news-sentiment score, price and ATR."""
-    return {"ticker": ticker, "composite_score": score, "price": price, "atr": atr}
+def rec(ticker, score, price, atr=1.0, most_shorted=False):
+    """A recommendation as the app builds it: news-sentiment score, price, ATR, short-interest flag."""
+    return {"ticker": ticker, "composite_score": score, "price": price, "atr": atr,
+            "street": {"most_shorted": most_shorted}}
 
 
 # Day 1: buys the top 30% by sentiment (2 of 4), each sized to at most 10% of the account.
@@ -52,10 +53,19 @@ r = run_cycle([rec("CCC", 0.9, 40.5, atr=2)], spy_price=510, today="2026-11-11")
 assert [(t["action"], t["ticker"], t["reason"], t["pnl"]) for t in r["trades"]] == [
     ("SELL", "CCC", "Held 5 trading days", 12)], r
 
-# Earnings rule: no new position in a ticker reporting soon; the next one is still bought.
-r = run_cycle([rec("EEE", 0.8, 20), rec("FFF", 0.7, 10, atr=0.5), rec("GGG", -0.1, 30), rec("HHH", -0.2, 30)],
+# Earnings and short-interest rules: no new position in a ticker reporting soon or among the
+# most shorted; the next one in the top 30% (3 of 7 here) is still bought.
+r = run_cycle([rec("EEE", 0.8, 20), rec("III", 0.75, 20, most_shorted=True), rec("FFF", 0.7, 10, atr=0.5)]
+              + [rec(t, -0.1, 30) for t in ("GGG", "HHH", "JJJ", "KKK")],
               spy_price=510, today="2026-11-12", reporting_soon={"EEE"})
-assert [(t["ticker"], t["shares"]) for t in r["trades"]] == [("FFF", 100)] and r["skipped_for_earnings"] == ["EEE"], r
+assert [(t["ticker"], t["shares"]) for t in r["trades"]] == [("FFF", 100)], r
+assert r["skipped_for_earnings"] == ["EEE"] and r["skipped_most_shorted"] == ["III"], r
+
+# The most-shorted flag goes on the top 30% by days to cover; stocks without data are left alone.
+from analysis.street_data import flag_most_shorted  # noqa: E402
+rs = [{"street": {"days_to_cover": d}} for d in (1, 5, 3, 2)] + [{"street": None}]
+flag_most_shorted(rs)
+assert [r["street"] and r["street"]["most_shorted"] for r in rs] == [False, True, True, False, None], rs
 
 res = get_results()
 assert res["benchmark_pct"] == 2.0 and len(res["daily"]) == 9, res

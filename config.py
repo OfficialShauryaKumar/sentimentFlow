@@ -41,12 +41,46 @@ MIN_TRACTION      = float(os.getenv("MIN_TRACTION_SCORE", 0.05))
 
 # ─── Tracked Tickers ─────────────────────────────────────────────────────────
 
-WATCHLIST = [
-    "AAPL", "MSFT", "GOOGL", "AMZN", "NVDA",
-    "TSLA", "META", "AMD", "PLTR", "SOFI",
-    "RIVN", "COIN", "RBLX", "SNAP", "UBER",
-    "NET", "CRWD", "DKNG", "GME", "AMC",
-]
+# Symbol → the name news uses for the company. The name drives the Google News /
+# NewsAPI searches and matching headlines that never print the symbol.
+# SNAP is left out: its news is swamped by the food-stamp program of the same name.
+COMPANIES = {
+    # big tech and chips
+    "AAPL": "Apple", "MSFT": "Microsoft", "GOOGL": "Google", "AMZN": "Amazon",
+    "NVDA": "Nvidia", "TSLA": "Tesla", "META": "Meta", "AMD": "AMD",
+    "AVGO": "Broadcom", "ORCL": "Oracle", "CRM": "Salesforce", "ADBE": "Adobe",
+    "INTC": "Intel", "QCOM": "Qualcomm", "MU": "Micron", "NFLX": "Netflix",
+    "IBM": "IBM", "TSM": "TSMC", "SMCI": "Super Micro",
+    # software, internet and fintech
+    "PLTR": "Palantir", "SOFI": "SoFi", "COIN": "Coinbase", "RBLX": "Roblox",
+    "UBER": "Uber", "NET": "Cloudflare", "CRWD": "CrowdStrike", "DKNG": "DraftKings",
+    "SHOP": "Shopify", "PANW": "Palo Alto Networks", "SNOW": "Snowflake",
+    "DDOG": "Datadog", "HOOD": "Robinhood", "RDDT": "Reddit", "ABNB": "Airbnb",
+    "PYPL": "PayPal", "AFRM": "Affirm", "UPST": "Upstart", "IONQ": "IonQ",
+    # retail favorites
+    "GME": "GameStop", "AMC": "AMC Entertainment", "RIVN": "Rivian", "LCID": "Lucid",
+    "NIO": "Nio", "RKLB": "Rocket Lab", "MARA": "MARA Holdings", "CVNA": "Carvana",
+    # banks and payments
+    "JPM": "JPMorgan", "BAC": "Bank of America", "GS": "Goldman Sachs",
+    "MS": "Morgan Stanley", "WFC": "Wells Fargo", "AXP": "American Express",
+    "MA": "Mastercard",
+    # consumer
+    "WMT": "Walmart", "COST": "Costco", "HD": "Home Depot", "NKE": "Nike",
+    "SBUX": "Starbucks", "MCD": "McDonald", "DIS": "Disney", "LULU": "Lululemon",
+    "KO": "Coca-Cola", "PEP": "PepsiCo",
+    # health
+    "LLY": "Eli Lilly", "NVO": "Novo Nordisk", "PFE": "Pfizer", "MRNA": "Moderna",
+    "UNH": "UnitedHealth", "ABBV": "AbbVie",
+    # energy, industrial, China
+    "XOM": "Exxon", "CVX": "Chevron", "BA": "Boeing", "LMT": "Lockheed Martin",
+    "GE": "GE Aerospace", "CAT": "Caterpillar", "BABA": "Alibaba", "PDD": "PDD Holdings",
+}
+WATCHLIST = list(COMPANIES)
+
+# Symbols that are also everyday words or abbreviations ("cost", "net", "Ms.").
+# In news text these only count when written $COST, (COST) or NASDAQ: COST.
+WORD_TICKERS = {"NET", "COIN", "SNOW", "HOOD", "SHOP", "COST", "MS", "MA", "BA",
+                "GE", "DIS", "KO", "PEP", "CAT", "HD"}
 
 # ─── Reddit Sources ───────────────────────────────────────────────────────────
 

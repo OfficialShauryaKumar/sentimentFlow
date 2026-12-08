@@ -6,6 +6,7 @@ Once per trading day (after the close) run_cycle():
   1. sells a position at its stop-loss (1 ATR below the buy price), its take-profit
      (1 ATR above), or once it has been held 5 trading days;
   2. buys the top 30% of the watchlist by news sentiment that it doesn't already hold,
+     except the 30% most-shorted stocks (see analysis/street_data.py for why),
      sized by the recommender's risk-based sizing, scaled to the account's value;
   3. records the account's value and the S&P 500 benchmark for the day.
 Why these rules: replaying the stored sentiment history (Oct 27 – Dec 3 2026) showed the
@@ -56,6 +57,7 @@ def run_cycle(recs: list[dict], spy_price: float, today: str, reporting_soon=fro
     now = f"{today}T{datetime.now(timezone.utc):%H:%M:%S}Z"  # trading day first, so the log reads by market day
     trades = []
     skipped_for_earnings = []
+    skipped_most_shorted = []
 
     with _durable() as (conn, sql):
         acct = conn.execute(sql("SELECT * FROM paper_account WHERE id=1")).fetchone()
@@ -103,6 +105,9 @@ def run_cycle(recs: list[dict], spy_price: float, today: str, reporting_soon=fro
                 if t in reporting_soon:
                     skipped_for_earnings.append(t)
                     continue
+                if (r.get("street") or {}).get("most_shorted"):
+                    skipped_most_shorted.append(t)
+                    continue
                 stop, target = round(price - STOP_ATR * atr, 2), round(price + TARGET_ATR * atr, 2)
                 sized = _position_size(price, stop, max(abs(score), 0.2)).get("dollar_amount") or 0
                 budget = min(sized * account_value / config.PORTFOLIO_SIZE, account_value * MAX_POSITION_PCT, cash)
@@ -127,7 +132,7 @@ def run_cycle(recs: list[dict], spy_price: float, today: str, reporting_soon=fro
                      (today, equity, round(cash, 2), spy_price, benchmark))
 
     return {"date": today, "traded": acct["last_run"] != today, "trades": trades,
-            "skipped_for_earnings": skipped_for_earnings,
+            "skipped_for_earnings": skipped_for_earnings, "skipped_most_shorted": skipped_most_shorted,
             "equity": equity, "benchmark": benchmark, "cash": round(cash, 2), "positions": len(positions)}
 
 
